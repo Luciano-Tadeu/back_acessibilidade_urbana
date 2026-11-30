@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 from dotenv import load_dotenv
@@ -28,6 +29,20 @@ def chave_da_url(url: str) -> str:
 
 def url_da_chave(chave: str) -> str:
     return PREFIXO_URL + chave
+
+
+logger = logging.getLogger(__name__)
+
+
+def excluir_fotos(chaves: list[str]) -> None:
+    """Remove fotos do bucket. Falhas não impedem a exclusão da conta."""
+    if not chaves:
+        return
+
+    try:
+        supabase.storage.from_(BUCKET).remove(chaves)
+    except Exception:
+        logger.exception("Falha ao excluir fotos do bucket")
 
 
 def upload_foto(conteudo: bytes, content_type: str) -> str:

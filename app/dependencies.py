@@ -19,10 +19,7 @@ async def get_db():
         yield sessao
 
 
-async def dispositivo_atual(
-    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
-    sessao: AsyncSession = Depends(get_db),
-) -> str:
+def _hash_do_dispositivo(x_device_id: str | None) -> str:
     if x_device_id is None:
         raise HTTPException(status_code=401, detail="Identificação do aparelho ausente")
 
@@ -30,13 +27,30 @@ async def dispositivo_atual(
     if not 8 <= len(id_limpo) <= 128:
         raise HTTPException(status_code=401, detail="Identificação do aparelho inválida")
 
-    device_hash = hashlib.sha256(id_limpo.encode()).hexdigest()
+    return hashlib.sha256(id_limpo.encode()).hexdigest()
+
+
+async def dispositivo_atual(
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+    sessao: AsyncSession = Depends(get_db),
+) -> str:
+    device_hash = _hash_do_dispositivo(x_device_id)
 
     # cria o usuário se ainda não existir (sem erro se já existir)
     await sessao.execute(insert(Usuario).values(device_hash=device_hash).on_conflict_do_nothing())
     await sessao.commit()
 
     return device_hash
+
+
+async def dispositivo_atual_sem_criar(
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+) -> str:
+    """Calcula o hash sem criar o usuário.
+
+    Usado em operações que não devem recriar a conta, como a exclusão.
+    """
+    return _hash_do_dispositivo(x_device_id)
 
 
 async def limitar_envios(

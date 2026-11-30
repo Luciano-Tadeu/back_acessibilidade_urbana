@@ -41,7 +41,7 @@ async def validar_ocorrencia(
     )
 
 @router.get("/validacoes", response_model=list[ValidacaoSearch])
-async def validar_ocorrencia(
+async def validado_ocorrencias(
     device_hash: str = Depends(dispositivo_atual),
     sessao: AsyncSession = Depends(get_db),
 ):

@@ -4,8 +4,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RAIO_MAXIMO_M = 8000  # teto do raio de busca (o app pode ser adulterado)
-
 
 # ---------- Fotos ----------
 
@@ -24,7 +22,7 @@ class OcorrenciaCreate(BaseModel):
                     "category": "rampa_ausente",
                     "latitude": -15.6014,
                     "longitude": -56.0979,
-                    "photo_url": "https://seu-projeto.supabase.co/storage/v1/object/public/fotos/arquivo.jpg",
+                    "photo_url": "https://seu-projeto.supabase.co/storage/v1/object/public/UrbInclusiva/arquivo.jpg",
                 }
             ]
         },
@@ -53,7 +51,7 @@ class OcorrenciaRemovida(BaseModel):
 class BuscaOcorrencias(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lng: float = Field(ge=-180, le=180)
-    raio_m: float = Field(gt=0, le=RAIO_MAXIMO_M)
+    raio_m: float = Field(gt=0)
     categorias: str | None = None  # slugs separados por vírgula
 
     @property
@@ -87,7 +85,7 @@ class ValidacaoSearch(BaseModel):
 class AreaWS(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
-    radius_m: float = Field(gt=0, le=RAIO_MAXIMO_M)
+    radius_m: float = Field(gt=0)
 
 
 class EventoOcorrenciaCriada(BaseModel):

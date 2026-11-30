@@ -29,7 +29,7 @@ Projeto do **Grupo 04 — Mobilidade** (Conecta Jovem). O aplicativo mobile (Flu
 | Banco de dados | PostgreSQL com extensão PostGIS |
 | Acesso ao banco | SQLAlchemy assíncrono + asyncpg + GeoAlchemy2 |
 | Migrations | Alembic (usa a conexão síncrona, via psycopg2) |
-| Armazenamento de fotos | Supabase Storage (bucket público `fotos`) |
+| Armazenamento de fotos | Supabase Storage (bucket público `UrbInclusiva`) |
 | Tempo real | WebSockets do FastAPI (biblioteca `websockets`) |
 | Exposição pública | ngrok (HTTPS e WSS) |
 
@@ -40,14 +40,14 @@ Projeto do **Grupo 04 — Mobilidade** (Conecta Jovem). O aplicativo mobile (Flu
 ```
  App Flutter ──HTTPS / WSS──▶  API FastAPI (este repositório)
                                 │        │
-                                │        └──▶ Supabase Storage (fotos)
+                                │        └──▶ Supabase Storage (bucket UrbInclusiva)
                                 │
                                 └──▶ PostgreSQL/PostGIS (rede da LogLab, via VPN)
 ```
 
 1. O app envia a **foto** (`POST /fotos`). A API valida o arquivo, envia ao Supabase Storage e devolve a **URL pública**.
 2. O app registra a **ocorrência** (`POST /ocorrencias`) com categoria, coordenadas e a URL da foto. A API grava no banco e avisa por WebSocket os aparelhos que estão na região.
-3. O app busca no mapa as ocorrências **ativas num raio** ao redor do usuário (`GET /ocorrencias`), com filtro opcional por categoria.
+3. O app busca no mapa as ocorrências **ativas num raio** ao redor do usuário (`GET /ocorrencias`). A API aceita filtro opcional por categoria; o app atual filtra no cliente.
 4. Outras pessoas respondem **"Ainda está aí?"** (`POST /ocorrencias/{id}/validacoes`). Com duas respostas "Não está mais" de aparelhos diferentes, o pino sai do mapa e a API avisa por WebSocket quem está na região.
 
 O usuário é **anônimo**: não há login nem senha. Cada aparelho é identificado pelo header `X-Device-Id`, que a API transforma em **hash SHA-256** antes de gravar. O identificador original nunca é armazenado.
@@ -59,14 +59,18 @@ O usuário é **anônimo**: não há login nem senha. Cada aparelho é identific
 ```
 back_acessibilidade_urbana/
 ├── .env.example            # modelo das variáveis de ambiente (sem valores)
+├── .gitattributes
 ├── .gitignore
 ├── README.md
-├── requirements.txt        # dependências Python
+├── requirements.txt        # dependências Python com versões fixadas
 ├── alembic.ini             # configuração do Alembic
 ├── alembic/
 │   ├── env.py              # liga o Alembic ao models.py e à conexão do banco
 │   ├── script.py.mako      # modelo dos arquivos de migration
 │   └── versions/           # migrations (versionadas no Git)
+├── tests/
+│   ├── test_db.py          # script manual de teste do banco
+│   └── send_ocorrencias.py # script manual para popular ocorrências
 └── app/
     ├── __init__.py
     ├── main.py             # cria o app FastAPI e inclui as rotas
@@ -79,13 +83,15 @@ back_acessibilidade_urbana/
     │   ├── fotos.py        # upload de fotos
     │   ├── ocorrencias.py  # criar ocorrência e buscar por raio
     │   ├── validacoes.py   # "Ainda está aí?"
+    │   ├── conta.py        # exclusão da conta anônima e dos dados do aparelho
     │   ├── realtime.py     # endpoint WebSocket
     │   └── saude.py        # teste de conexão com o banco
     └── services/
         ├── __init__.py
-        ├── storage.py              # upload de imagens no Supabase Storage
+        ├── storage.py              # upload/exclusão de imagens no Supabase Storage
         ├── ocorrencia_service.py   # criação e busca por raio de ocorrências
         ├── validacao_service.py    # regras do "Ainda está aí?" e remoção do pino
+        ├── usuario_service.py      # exclusão do usuário e das fotos dos pinos
         └── connection_manager.py   # controle dos WebSockets conectados
 ```
 
@@ -95,10 +101,11 @@ back_acessibilidade_urbana/
 | `database.py` | Lê o `.env` e cria as duas conexões com o banco: a **síncrona** (Alembic) e a **assíncrona** (API). Define também a `Base`. |
 | `models.py` | Classes das tabelas (com construtor). |
 | `schemas.py` | Define o que a API aceita e devolve em JSON (Pydantic), inclusive as mensagens do WebSocket. |
-| `dependencies.py` | Fábrica de sessões assíncronas, `get_db`, `dispositivo_atual` (hash do `device_id`) e `limitar_envios` (3 por hora). |
+| `dependencies.py` | Fábrica de sessões assíncronas, `get_db`, `dispositivo_atual` (hash do `device_id`), `dispositivo_atual_sem_criar` e `limitar_envios` (3 por hora). |
 | `routes/` | Camada HTTP e WebSocket: recebe os dados, chama os services e responde. |
 | `services/` | Regras de negócio e integrações externas. |
 | `alembic/` | Histórico de alterações do banco. |
+| `tests/` | Scripts manuais de verificação (não automatizados). |
 
 ---
 
@@ -130,22 +137,28 @@ Documentação interativa (Swagger): `http://127.0.0.1:8000/docs`
 
 | Método | Rota | Header `X-Device-Id` | Descrição |
 |---|---|:---:|---|
+| `GET` | `/` | não | Verificação simples: devolve `{"mensagem": "API rodando com sucesso!"}` |
 | `POST` | `/fotos` | não | Envia uma imagem (campo `foto`, JPEG/PNG/WebP, até 5 MB) e devolve `{"url": "..."}` |
 | `POST` | `/ocorrencias` | sim (limite de 3 por hora) | Registra uma ocorrência |
 | `GET` | `/ocorrencias` | não | Lista ocorrências ativas num raio, com filtro por categorias |
 | `POST` | `/ocorrencias/{id}/validacoes` | sim | Responde "Ainda está aí?" |
+| `GET` | `/ocorrencias/validacoes` | sim | Lista os IDs das ocorrências que este aparelho já validou |
+| `DELETE` | `/conta` | sim | Exclui a conta anônima, os pinos e as validações do aparelho |
 | `WS` | `/ws` | não | Atualização do mapa em tempo real |
 | `GET` | `/saude/banco` | não | Testa a comunicação com o banco |
+| `GET` | `/saude/dispositivo` | sim | Testa a identificação do aparelho e devolve o `device_hash` |
+
+> `GET /ocorrencias/validacoes` é uma rota de leitura auxiliar: o app mantém a lista de votos em memória e a carrega do servidor ao abrir o mapa; a rota permite reconstruir essa informação depois de uma reinstalação ou limpeza de dados. Ela exige o mesmo header `X-Device-Id` das rotas autenticadas.
 
 ### `POST /fotos`
 
 Corpo `multipart/form-data` com o arquivo no campo `foto`.
 
 ```json
-{ "url": "https://<projeto>.supabase.co/storage/v1/object/public/fotos/<arquivo>.jpg" }
+{ "url": "https://<projeto>.supabase.co/storage/v1/object/public/UrbInclusiva/<arquivo>.jpg" }
 ```
 
-Respostas: `200` (enviada) e `400` (formato não permitido ou arquivo maior que 5 MB).
+Respostas: `200` (enviada), `400` (formato não permitido ou arquivo maior que 5 MB) e `422` (campo `foto` ausente).
 
 ### `POST /ocorrencias`
 
@@ -154,7 +167,7 @@ Respostas: `200` (enviada) e `400` (formato não permitido ou arquivo maior que 
   "category": "rampa_ausente",
   "latitude": -15.6014,
   "longitude": -56.0979,
-  "photo_url": "https://<projeto>.supabase.co/storage/v1/object/public/fotos/<arquivo>.jpg"
+  "photo_url": "https://<projeto>.supabase.co/storage/v1/object/public/UrbInclusiva/<arquivo>.jpg"
 }
 ```
 
@@ -165,7 +178,7 @@ Respostas: `201` (criada, devolve o mesmo formato de cada item do `GET`), `401` 
 | Parâmetro | Descrição |
 |---|---|
 | `lat`, `lng` | Centro da busca |
-| `raio_m` | Raio em metros (máximo de 8.000) |
+| `raio_m` | Raio em metros |
 | `categorias` | Opcional. Lista de `slug` separados por vírgula (ex.: `rampa_ausente,piso_tatil`) |
 
 Devolve até 300 ocorrências ativas, das mais próximas para as mais distantes:
@@ -177,13 +190,16 @@ Devolve até 300 ocorrências ativas, das mais próximas para as mais distantes:
     "category": "rampa_ausente",
     "latitude": -15.6014,
     "longitude": -56.0979,
-    "photo_url": "https://<projeto>.supabase.co/storage/v1/object/public/fotos/<arquivo>.jpg",
+    "photo_url": "https://<projeto>.supabase.co/storage/v1/object/public/UrbInclusiva/<arquivo>.jpg",
+    "device_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     "created_at": "2026-12-01T14:32:10Z"
   }
 ]
 ```
 
-Respostas: `200` e `422` (parâmetros inválidos, como raio acima de 8.000 m).
+O campo `device_hash` é o SHA-256 do `device_id` do autor. O app usa esse hash para reconhecer os pinos criados por este aparelho, comparando-o com o SHA-256 calculado localmente. Use-o apenas para depuração e nunca o trate como identidade reversível.
+
+Respostas: `200` e `422` (parâmetros inválidos, como raio menor ou igual a zero).
 
 ### `POST /ocorrencias/{id}/validacoes`
 
@@ -205,6 +221,44 @@ Resposta `200`:
 
 Outras respostas: `401` (header ausente ou inválido), `403` (o autor não pode votar no próprio pino) e `404` (ocorrência inexistente ou já removida).
 
+### `GET /ocorrencias/validacoes`
+
+Lista os IDs das ocorrências em que o aparelho do header `X-Device-Id` já votou. Não devolve os votos de outros aparelhos nem o conteúdo dos pinos.
+
+```json
+[
+  { "ocorrencia_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }
+]
+```
+
+Respostas: `200` e `401` (header ausente ou inválido). É útil para o app reconstruir o estado local depois de uma reinstalação ou limpeza de dados.
+
+### `DELETE /conta`
+
+Exclui a conta anônima identificada pelo header `X-Device-Id`. O backend calcula o SHA-256 do ID e apaga o registro em `usuario`; o `ON DELETE CASCADE` remove as ocorrências e validações ligadas a ele. As fotos dos pinos são removidas do bucket em background.
+
+A operação é **idempotente**: se a conta já não existir, a resposta continua sendo `204`. Na próxima requisição do mesmo aparelho, o usuário é recriado automaticamente pelo `dispositivo_atual`, mas sem os pinos e votos antigos.
+
+Respostas: `204` (conta excluída ou já inexistente) e `401` (header ausente ou inválido).
+
+### `GET /saude/dispositivo`
+
+Rota de diagnóstico: valida o header `X-Device-Id`, aplica o mesmo hash SHA-256 usado no restante da API e devolve o hash. Também passa pelo `limitar_envios`, então pode responder `429` se o aparelho já tiver atingido o limite de 3 ocorrências na última hora.
+
+```json
+{ "device_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
+```
+
+Respostas: `200`, `401` (header ausente ou inválido) e `429` (limite de envios atingido).
+
+### `GET /`
+
+Verificação simples de que o processo da API subiu:
+
+```json
+{ "mensagem": "API rodando com sucesso!" }
+```
+
 ### `WS /ws`
 
 Depois de conectar, o app envia a área que está vendo e reenvia sempre que o mapa se move:
@@ -213,7 +267,7 @@ Depois de conectar, o app envia a área que está vendo e reenvia sempre que o m
 { "latitude": -15.6014, "longitude": -56.0979, "radius_m": 3000 }
 ```
 
-O raio máximo é de 8.000 m. A API responde:
+O raio não tem limite máximo. A API responde:
 
 ```json
 { "event": "area_set" }
@@ -228,7 +282,7 @@ ou, se o JSON ou a área forem inválidos (a conexão continua aberta):
 A partir daí, a API envia **apenas os eventos de ocorrências dentro da área informada**:
 
 ```json
-{ "event": "occurrence_created", "data": { "id": "...", "category": "...", "latitude": 0, "longitude": 0, "photo_url": "...", "created_at": "..." } }
+{ "event": "occurrence_created", "data": { "id": "...", "category": "...", "latitude": 0, "longitude": 0, "photo_url": "...", "device_hash": "...", "created_at": "..." } }
 { "event": "occurrence_removed", "data": { "id": "..." } }
 ```
 
@@ -246,7 +300,7 @@ Observações:
 
 - **Python 3.11 ou superior** e **Git**
 - **VPN Sangfor EasyConnect conectada**: o banco fica em rede privada e só responde com a VPN ligada. O passo a passo e as credenciais estão no **POP-CONECTA-G04** (documento interno; as credenciais não devem ser colocadas neste repositório)
-- Um projeto no **Supabase** com um bucket **público** chamado `fotos`
+- Um projeto no **Supabase** com um bucket **público** chamado `UrbInclusiva`
 
 ### Passo a passo
 
@@ -328,7 +382,7 @@ O Alembic usa a conexão **síncrona** (`psycopg2`) e ignora a tabela `spatial_r
 
 ## Acesso externo (ngrok)
 
-Para o app no celular acessar a API rodando na máquina da equipe, a API é exposta por um túnel do **ngrok**, com URL pública fixa e HTTPS/WSS.
+Para o app no celular acessar a API rodando na máquina da equipe, a API é exposta por um túnel do **ngrok**, com URL pública (fixa, se configurada no ngrok) e HTTPS/WSS.
 
 ```powershell
 ngrok config add-authtoken SEU_TOKEN    # uma única vez
@@ -347,8 +401,8 @@ O domínio exibido pelo ngrok é o endereço da API configurado no app (`https:/
 - **Validação colaborativa (RF06):** o autor **não** responde ao próprio pino. Cada aparelho tem um voto por ocorrência, que pode ser alterado. Quando **dois aparelhos diferentes** respondem "Não está mais", o pino é removido do mapa (`status = False`).
 - **Filtro por categoria (RF07):** a busca por raio aceita uma ou mais categorias.
 - **Tempo real (RF08):** novos pinos e remoções são enviados por WebSocket aos usuários conectados na região.
-- **Privacidade nos logs:** a API não registra o identificador do aparelho nem as coordenadas.
-- **Segurança de comunicação (RNF05):** todo o tráfego externo usa HTTPS/WSS.
+- **Privacidade nos logs:** a aplicação não grava o `device_id` original nem coordenadas em logs próprios. Logs de acesso do servidor (uvicorn/ngrok) podem registrar a URL de `GET /ocorrencias` com `lat`/`lng`; reduza ou desative esse log em produção se isso for um requisito.
+- **Segurança de comunicação (RNF05):** em produção e via ngrok, o tráfego externo usa HTTPS/WSS. No ambiente local, o padrão é HTTP.
 
 ---
 
